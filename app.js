@@ -92,6 +92,7 @@ const seiten = {
     return `<h1>${tid === 'neu' ? 'Tier erfassen' : esc(tierLabel(t))}</h1>
       <form id="f" class="raster">${tierFelder().map(f => feld(f, t[f[0]])).join('')}
       <div class="aktionen"><button>Speichern</button>${tid !== 'neu' ? '<button type="button" class="gefahr" onclick="tierLoeschen()">Löschen</button>' : ''}</div></form>
+      ${tid !== 'neu' ? `<h2>Fotos</h2><div class="aktionen"><label class="btn">+ Foto<input type="file" accept="image/*" multiple hidden onchange="fotosHinzu('${tid}', this.files)"></label></div><div id="fotos" class="fotos"></div>` : ''}
       ${kinder.length ? '<h2>Nachkommen</h2><ul>' + kinder.map(k => `<li><a href="#/tier/${k.id}">${esc(tierLabel(k))}</a> (${datum(k.geburt)})</li>`).join('') + '</ul>' : ''}
       ${beh.length ? '<h2>Behandlungen</h2><ul>' + beh.map(b => `<li><a href="#/behandlung/${b.id}">${datum(b.datum)} ${esc(b.kategorie)} ${esc(b.medikament)}</a></li>`).join('') + '</ul>' : ''}`;
   },
@@ -215,6 +216,7 @@ function render() {
     const ziel = absenden[seite](formWerte(f), arg, f);
     if (ziel) { speichern(); location.hash === ziel ? render() : (location.hash = ziel); }
   };
+  if (seite === 'tier' && arg !== 'neu') fotosZeigen(arg);
   if (seite === 'lammung' && f) f.anzahl.onchange = () => {
     const tpl = $('#lamm-tpl').content.querySelectorAll('fieldset');
     $('#laemmer').innerHTML = [...tpl].slice(0, +f.anzahl.value).map(x => x.outerHTML).join('');
@@ -227,7 +229,7 @@ window.herdeUmbenennen = hid => { const h = db.herden.find(x => x.id === hid), n
 window.tierLoeschen = () => {
   const tid = location.hash.split('/')[2];
   if (!confirm('Tier endgültig löschen? Für Verkauf/Tod besser „Abgang“ eintragen.')) return;
-  db.tiere = db.tiere.filter(t => t.id !== tid); speichern(); location.hash = '#/bestand';
+  db.tiere = db.tiere.filter(t => t.id !== tid); speichern(); fotoDb.tierLoeschen(tid); location.hash = '#/bestand';
 };
 window.behandlungLoeschen = () => {
   const bid = location.hash.split('/')[2];
@@ -240,15 +242,50 @@ function download(name, inhalt, typ) {
 window.csvExport = () => download('bestand-' + heute() + '.csv', '﻿' + L.csv([
   ['Ohrmarke', 'Lamm-Nr', 'Name', 'Tierart', 'Geschlecht', 'Geburt', 'Rasse', 'Herde', 'Mutter', 'Vater', 'Zugang', 'Herkunft', 'Abgang', 'Grund', 'Empfänger'],
   ...db.tiere.map(t => [t.ohrmarke, t.lammnr, t.name, t.tierart, t.geschlecht, t.geburt, t.rasse, herdeName(t.herdeId), tierLabel(tierById(t.mutterId)), tierLabel(tierById(t.vaterId)), t.zugangDatum, t.zugangVon, t.abgangDatum, t.abgangGrund, t.abgangAn])]), 'text/csv');
-window.sichern = () => download('herdenmanagement-' + heute() + '.json', JSON.stringify(db, null, 1), 'application/json');
+window.sichern = async () => download('herdenmanagement-' + heute() + '.json', JSON.stringify({ ...db, fotos: await fotoDb.alle() }, null, 1), 'application/json');
 window.einspielen = async file => {
   try {
     const neu = JSON.parse(await file.text());
     if (!Array.isArray(neu.tiere)) throw new Error('Keine gültige Sicherung');
     if (!confirm(`Sicherung mit ${neu.tiere.length} Tieren einspielen? Aktuelle Daten werden ersetzt.`)) return;
-    db = Object.assign(leer(), neu); speichern(); render();
+    // Nur eigene Bild-Datensätze übernehmen (Datei kommt von außen).
+    const ok = x => typeof x === 'string' && /^[\w-]+$/.test(x);
+    const fotos = (neu.fotos || []).filter(f => ok(f.id) && ok(f.tierId) && /^data:image\/(jpeg|png|webp);base64,/.test(f.bild)); delete neu.fotos;
+    db = Object.assign(leer(), neu); speichern(); await fotoDb.ersetzen(fotos); render();
   } catch (e) { alert('Fehler: ' + e.message); }
 };
+
+// Fotos liegen in IndexedDB (localStorage ist dafür zu klein).
+const fotoDb = (() => {
+  const offen = new Promise((ok, err) => { const r = indexedDB.open('herdenmanagement-fotos', 1); r.onupgradeneeded = () => r.result.createObjectStore('fotos', { keyPath: 'id' }).createIndex('tierId', 'tierId'); r.onsuccess = () => ok(r.result); r.onerror = () => err(r.error); });
+  const tx = async (modus, fn) => { const d = await offen; return new Promise((ok, err) => { const t = d.transaction('fotos', modus), st = t.objectStore('fotos'), r = fn(st); t.oncomplete = () => ok(r?.result); t.onerror = () => err(t.error); }); };
+  return {
+    vonTier: tierId => tx('readonly', st => st.index('tierId').getAll(tierId)),
+    alle: () => tx('readonly', st => st.getAll()),
+    speichern: foto => tx('readwrite', st => st.put(foto)),
+    loeschen: fid => tx('readwrite', st => st.delete(fid)),
+    tierLoeschen: async tierId => { for (const f of await fotoDb.vonTier(tierId)) await fotoDb.loeschen(f.id); },
+    ersetzen: liste => tx('readwrite', st => { st.clear(); liste.forEach(f => st.put(f)); }),
+  };
+})();
+// Verkleinert auf max. 1280 px als JPEG, damit Speicher und Sicherung klein bleiben.
+async function verkleinern(file, max = 1280) {
+  const bild = await createImageBitmap(file), k = Math.min(1, max / Math.max(bild.width, bild.height));
+  const c = document.createElement('canvas'); c.width = Math.round(bild.width * k); c.height = Math.round(bild.height * k);
+  c.getContext('2d').drawImage(bild, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.8);
+}
+window.fotosHinzu = async (tierId, files) => {
+  try { for (const f of files) await fotoDb.speichern({ id: id(), tierId, datum: heute(), bild: await verkleinern(f) }); }
+  catch (e) { alert('Foto konnte nicht gespeichert werden: ' + e.message); }
+  fotosZeigen(tierId);
+};
+window.fotoLoeschen = async (fid, tierId) => { if (confirm('Foto löschen?')) { await fotoDb.loeschen(fid); fotosZeigen(tierId); } };
+async function fotosZeigen(tierId) {
+  const el = $('#fotos'); if (!el) return;
+  const liste = (await fotoDb.vonTier(tierId)).sort((a, b) => b.datum.localeCompare(a.datum));
+  el.innerHTML = liste.length ? liste.map(f => `<figure><img src="${esc(f.bild)}" alt="Foto vom ${datum(f.datum)}" onclick="this.classList.toggle('gross')"><figcaption>${datum(f.datum)} <button type="button" class="gefahr" onclick="fotoLoeschen('${f.id}','${tierId}')">✕</button></figcaption></figure>`).join('') : '<p>Noch keine Fotos.</p>';
+}
 
 addEventListener('hashchange', render);
 render();
