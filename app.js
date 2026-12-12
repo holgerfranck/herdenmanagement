@@ -104,7 +104,7 @@ const seiten = {
     if (lid !== 'neu') {
       const l = db.lammungen.find(x => x.id === lid);
       if (!l) return '<p>Nicht gefunden.</p>';
-      return `<h1>Lammung ${datum(l.datum)}</h1><p>Mutter: ${esc(tierLabel(tierById(l.mutterId)))}<br>Vater: ${esc(tierLabel(tierById(l.vaterId)))}<br>Verlauf: ${esc(l.verlauf)}</p>
+      return `<h1>Lammung ${datum(l.datum)}</h1><p>Mutter: ${esc(tierLabel(tierById(l.mutterId)))}<br>Vater: ${esc(tierLabel(tierById(l.vaterId)))}<br>Verlauf: ${esc(l.verlauf)}${l.bemerkung ? '<br>Bemerkung: ' + esc(l.bemerkung) : ''}</p>
         <ul>${l.laemmer.map(x => `<li>${esc(x.geschlecht)} ${x.gewicht ? esc(x.gewicht) + ' kg' : ''} ${x.tot ? '– Totgeburt' : x.tierId ? `– <a href="#/tier/${x.tierId}">${esc(tierLabel(tierById(x.tierId)))}</a>` : ''}</li>`).join('')}</ul>`;
     }
     const lamm = i => `<fieldset><legend>Lamm ${i + 1}</legend>${[['geschlecht', 'Geschlecht', 'select', ['weiblich', 'männlich']], ['ohrmarke', 'Ohrmarke'], ['lammnr', 'Lamm-Nr.'], ['gewicht', 'Geburtsgewicht (kg)', 'number'], ['tot', 'Totgeburt', 'checkbox']].map(f => feld([f[0] + '_' + i, ...f.slice(1)])).join('')}</fieldset>`;
@@ -115,6 +115,7 @@ const seiten = {
       ${feld(['verlauf', 'Geburtsverlauf', 'select', ['Normalgeburt', 'Leichte Geburtshilfe', 'Schwere Geburtshilfe', 'Kaiserschnitt', 'Rückwärtsgeburt']])}
       ${feld(['anzahl', 'Anzahl Lämmer', 'select', ['1', '2', '3', '4', '5']], '1')}
       <div id="laemmer" class="voll">${lamm(0)}</div>
+      <div class="voll">${feld(['bemerkung', 'Bemerkung', 'textarea'])}</div>
       <div class="aktionen"><button>Speichern</button></div></form>
       <h2>Bisherige Lammungen</h2><ul>${db.lammungen.slice().sort((a, b) => b.datum.localeCompare(a.datum)).map(l => `<li><a href="#/lammung/${l.id}">${datum(l.datum)} ${esc(tierLabel(tierById(l.mutterId)))}: ${l.laemmer.length} Lamm/Lämmer</a></li>`).join('')}</ul>
       <template id="lamm-tpl">${[0, 1, 2, 3, 4].map(lamm).join('')}</template>`;
@@ -166,6 +167,7 @@ const seiten = {
   betrieb: () => `<h1>Betrieb &amp; Datensicherung</h1><form id="f" class="raster">
     ${[['name', 'Name'], ['betriebsname', 'Betriebsname'], ['strasse', 'Straße'], ['plz', 'PLZ'], ['ort', 'Ort'], ['vvvo', 'Registriernummer (VVVO)'], ['tsk', 'TSK-Nummer'], ['tierarzt', 'Hoftierarzt (Name, Anschrift, Telefon)', 'textarea']].map(f => feld(f, db.betrieb[f[0]])).join('')}
     <div class="aktionen"><button>Speichern</button></div></form>
+    <h2>Herden</h2><p><a class="btn" href="#/herden">Herden verwalten</a></p>
     <h2>Datensicherung</h2><p>Die Daten liegen nur in diesem Browser. Regelmäßig sichern!</p>
     <div class="aktionen"><button onclick="sichern()">Sicherung herunterladen (JSON)</button><label class="btn">Sicherung einspielen<input type="file" accept=".json" hidden onchange="einspielen(this.files[0])"></label></div>`,
 };
@@ -178,7 +180,7 @@ const absenden = {
     return '#/tier/' + t.id;
   },
   lammung: w => {
-    const n = +w.anzahl, l = { id: id(), datum: w.datum, mutterId: w.mutterId, vaterId: w.vaterId, verlauf: w.verlauf, laemmer: [] };
+    const n = +w.anzahl, l = { id: id(), datum: w.datum, mutterId: w.mutterId, vaterId: w.vaterId, verlauf: w.verlauf, bemerkung: w.bemerkung, laemmer: [] };
     const m = tierById(w.mutterId);
     for (let i = 0; i < n; i++) {
       const x = { geschlecht: w['geschlecht_' + i], gewicht: w['gewicht_' + i], tot: w['tot_' + i] };
@@ -206,7 +208,7 @@ function render() {
   const [seite, arg] = pfad.split('/');
   const fn = seiten[seite] || seiten[''];
   $('main').innerHTML = fn(q, arg);
-  document.querySelectorAll('nav a').forEach(a => a.classList.toggle('aktiv', a.getAttribute('href') === '#/' + seite));
+  document.querySelectorAll('nav a').forEach(a => a.classList.toggle('aktiv', a.getAttribute('href') === '#/' + (seite === 'herden' ? 'betrieb' : seite)));
   const f = $('#f');
   if (f && absenden[seite]) f.onsubmit = e => {
     e.preventDefault();
